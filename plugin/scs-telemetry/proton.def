@@ -1,0 +1,8 @@
+LIBRARY trucksim-gps-telemetry
+EXPORTS
+scs_telemetry_init
+scs_telemetry_shutdown
+scs_input_init
+scs_input_shutdown
+truckersmp_init
+truckersmp_shutdown

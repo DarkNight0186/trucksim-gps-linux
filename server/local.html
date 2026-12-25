@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<title>Truck Simulator Telemetry for TruckSim GPS on Linux</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f3;--panel:#fff;--ink:#1b2127;--soft:#5b6773;--line:#d5dce1;--accent:#9a5b00;--on-accent:#fff;--good:#1c7a45;--off:#8a95a0}
+@media(prefers-color-scheme:dark){:root{--bg:#14181d;--panel:#1d2329;--ink:#e9edf1;--soft:#a2adb8;--line:#333c45;--accent:#f2a73b;--on-accent:#1b1305;--good:#5bc98a;--off:#74808b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:52rem;margin:0 auto;padding:2rem 1.25rem 3rem}
+h1{font-size:1.5rem;margin:0}
+h2{font-size:1.05rem;margin:0 0 .75rem}
+.sub{color:var(--soft);margin:.15rem 0 0}
+header{display:flex;align-items:center;gap:1rem;margin-bottom:1.5rem}
+header img{width:4.5rem;margin:0;flex:none;background:none;border-radius:0;image-rendering:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:1rem;align-items:start}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1.25rem}
+.wide{grid-column:1/-1}
+p{margin:0 0 .75rem}
+.soft{color:var(--soft)}
+.row{display:flex;align-items:center;gap:.75rem;padding:.6rem 0;border-top:1px solid var(--line)}
+.row:first-child{border-top:0;padding-top:0}
+.row>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}
+.dot{width:.65rem;height:.65rem;border-radius:50%;background:var(--off);flex:none}
+.dot.on{background:var(--good)}
+small{display:block;color:var(--soft);font-size:.875rem}
+button{font:inherit;font-weight:600;padding:.55rem 1rem;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+img{display:block;width:100%;max-width:17rem;height:auto;background:#fff;border-radius:6px;margin:0 0 .75rem;image-rendering:pixelated}
+code{font:600 1.05em ui-monospace,monospace}
+[hidden]{display:none!important}
+.buttons{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.5rem}
+details{margin-top:1rem}summary{cursor:pointer}
+form{display:grid;gap:.5rem;margin-top:.5rem;justify-items:start}label{font-size:.875rem;color:var(--soft)}
+input{font:inherit;width:100%;padding:.5rem;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:inherit}
+#lost{background:var(--accent);color:var(--on-accent);padding:.6rem 1.25rem;text-align:center;font-weight:600}
+</style>
+</head>
+<body>
+<div id="lost" hidden>The server is not answering. Start it again to continue.</div>
+<main>
+<header><img src="/logo.svg" alt=""><div><h1>Truck Simulator Telemetry for TruckSim GPS on Linux</h1>
+<p class="sub">Sends live data from ETS2 and ATS to the TruckSim GPS app. Unofficial, version <span id="version"></span></p></div></header>
+<section id="pendingBox" role="alert" style="margin-bottom:1rem;border:2px solid var(--accent)" hidden>
+<h2>New device</h2>
+<p>Approve it only if this is your own phone or tablet, connecting right now.</p>
+<div id="pending"></div>
+</section>
+<div class="grid">
+<section>
+<h2>Connect your phone or tablet</h2>
+<div id="qrBox" hidden><img id="qr" alt="Pairing code for the TruckSim GPS app"><p class="soft">Scan this in the app. Valid for <span id="left"></span>.</p><button data-post="cancel">Hide code</button></div>
+<div id="qrOff"><p>Show a code, then scan it in the app. Phone and PC must be on the same network.</p><button class="main" data-post="pair">Show pairing code</button></div>
+<p class="soft" style="margin:1rem 0 0">Or enter the address by hand and approve the device here:<br><span id="addresses"></span></p>
+</section>
+<section>
+<h2>Game</h2>
+<div id="game"></div>
+<div id="installs"></div>
+<p id="flatpak" class="soft" hidden>Steam runs as a Flatpak here. If the game runs but sends no data, enter this in a terminal and restart Steam:<br><code style="overflow-wrap:anywhere;font-size:.85em">flatpak override --user --device=shm com.valvesoftware.Steam</code></p>
+<p id="note" role="status" hidden></p>
+<div class="buttons"><button id="setup" class="main" data-post="setup" hidden>Install the plugin</button><button id="search" data-post="search">Search for games</button></div>
+<details><summary>Enter the folder yourself</summary>
+<form id="add"><label for="folder">Game folder, for example …/steamapps/common/Euro Truck Simulator 2</label><input id="folder" autocomplete="off" spellcheck="false"><button>Add</button></form></details>
+</section>
+<section class="wide">
+<h2>Voice on this PC</h2>
+<p>The app can speak through this PC's speakers or headset. Link your phone first, then turn on PC playback in the app's voice settings.</p>
+<button id="sound">Play a test sound</button>
+<p class="soft" id="soundNote" role="status" style="margin:.75rem 0 0" hidden></p>
+</section>
+<section class="wide">
+<h2>Devices</h2>
+<div id="devices"></div>
+<p class="soft" id="keyring" style="margin:.75rem 0 0"></p>
+</section>
+</div>
+<p style="margin:1.25rem 0 0"><button data-post="quit">Stop the program</button></p>
+</main>
+<script>
+const $=id=>document.getElementById(id),names={ets2:"Euro Truck Simulator 2",ats:"American Truck Simulator"};
+let last={},searching=false;
+function note(t){$("note").textContent=t;$("note").hidden=!t}
+function row(on,title,note,button){
+  const r=document.createElement("div");r.className="row";
+  const d=document.createElement("span");d.className="dot"+(on?" on":"");
+  const t=document.createElement("span");t.textContent=title;
+  const s=document.createElement("small");s.textContent=note;t.append(s);r.append(d,t);
+  if(button)r.append(button);return r}
+function fill(id,key,rows){const k=JSON.stringify(key);if(last[id]===k)return;last[id]=k;$(id).replaceChildren(...rows())}
+function show(s){
+  $("version").textContent=s.version;
+  fill("addresses",s.addresses,()=>s.addresses.length?s.addresses.flatMap((a,i)=>{const c=document.createElement("code");c.textContent=a.split("/")[0];return i?[", ",c]:[c]}):["no network connection found"]);
+  $("qrBox").hidden=!s.qr;$("qrOff").hidden=!!s.qr;
+  if(s.qr){if($("qr").getAttribute("src")!==s.qr)$("qr").src=s.qr;$("left").textContent=s.qrSeconds>=60?Math.ceil(s.qrSeconds/60)+" min":s.qrSeconds+" s"}
+  $("pendingBox").hidden=!s.pending.length;
+  fill("pending",s.pending,()=>s.pending.map(d=>{const box=document.createElement("span");box.style.cssText="display:flex;gap:.5rem;flex-wrap:wrap";
+    for(const [text,path] of [["Approve","approve"],["Refuse","refuse"]]){const b=document.createElement("button");b.textContent=text;if(path==="approve")b.className="main";b.onclick=()=>call("POST",path+"?id="+d.id);box.append(b)}
+    return row(false,d.name||"Unnamed device",d.address,box)}));
+  $("keyring").textContent=s.keyring?"Device keys are encrypted with your keyring.":"No keyring available: device keys are stored in a file that only your user can read.";
+  const g=s.game;
+  fill("game",g||0,()=>[g?row(g.telemetry,names[g.key]+(g.proton?" (Proton)":""),g.telemetry?"Running and sending data":"Running, but no data yet. Accept the SDK notice in the game; if none appears, install the plugin and restart the game.")
+    :row(false,"No game running","Start ETS2 or ATS")]);
+  fill("installs",s.installs,()=>s.installs.length?s.installs.map(i=>row(i.installed,names[i.key]+(i.proton?" (Proton)":" (native)"),(i.installed?"Plugin installed":"Plugin missing or outdated")+" · "+i.folder))
+    :[row(false,s.search.running?"Searching for games…":"No installation found",s.search.running?"This can take a minute or two.":s.search.done?"Is the game installed and its drive connected?":"Search for it, or enter the folder.")]);
+  $("search").disabled=s.search.running;$("search").textContent=s.search.running?"Searching…":"Search for games";
+  if(searching&&!s.search.running&&s.search.done)note(s.search.found?"Search finished. Found: "+s.search.found:"Search finished. Nothing found.");searching=s.search.running;
+  if(s.note)note(s.note);
+  $("flatpak").hidden=!s.installs.some(i=>i.flatpak);
+  $("setup").hidden=s.installs.every(i=>i.installed);
+  fill("devices",s.devices.map(d=>[d.id,d.name,d.linked,d.connected]),()=>s.devices.length?s.devices.map(d=>{
+    const b=document.createElement("button");b.textContent="Remove";b.setAttribute("aria-label","Remove "+(d.name||"device"));b.onclick=()=>call("POST","remove?id="+d.id);
+    return row(d.connected,d.name||"Unnamed device",d.connected?"Connected":"Last seen "+new Date(d.lastSeen).toLocaleString(),b)})
+    :[Object.assign(document.createElement("p"),{className:"soft",textContent:"No device has connected yet."})])}
+async function call(method,path){try{const r=await fetch("/local/"+path,{method,headers:{"X-Local":"1"}});show(await r.json());$("lost").hidden=true}catch{$("lost").hidden=false}}
+document.querySelectorAll("[data-post]").forEach(b=>b.onclick=()=>call("POST",b.dataset.post));
+$("add").onsubmit=e=>{e.preventDefault();call("POST","addgame?path="+encodeURIComponent($("folder").value))};
+$("sound").onclick=async()=>{let t;try{t=(await(await fetch("/local/sound",{method:"POST",headers:{"X-Local":"1"}})).json()).sound}catch{t="The server is not answering."}$("soundNote").textContent=t;$("soundNote").hidden=false};
+call("GET","state");setInterval(()=>call("GET","state"),1000);
+</script>
+</body>
+</html>

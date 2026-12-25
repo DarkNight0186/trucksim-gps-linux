@@ -1,0 +1,4 @@
+dist/
+server/plugins/
+server/window/
+__pycache__/
