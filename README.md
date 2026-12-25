@@ -10,13 +10,23 @@ Proton. It is not made or supported by the TruckSim GPS team: please do not send
 Steam, including voice on the PC (reported by a user, December 2026). Proton and American Truck Simulator have not been tried
 with the real games; Proton was tested with a stand-in game under Wine 9.
 
-## Install
+## Install and uninstall
 
-    curl -fsSL https://github.com/DarkNight0186/trucksim-gps-linux/releases/latest/download/get.sh | sh
+**Install or update**
 
-Run the same command to update. To uninstall, add `-s -- --uninstall` at the end. No root is needed.
+```sh
+curl -fsSL https://github.com/DarkNight0186/trucksim-gps-linux/releases/latest/download/get.sh | sh
+```
 
-It downloads the latest release and runs its `install.sh`; you can also download `trucksimgps-linux.tar.gz` yourself, unpack it
+**Uninstall**
+
+```sh
+curl -fsSL https://github.com/DarkNight0186/trucksim-gps-linux/releases/latest/download/get.sh | sh -s -- --uninstall
+```
+
+No root is needed. Uninstalling keeps your settings in `~/.config/trucksim-gps-linux`; delete that folder to remove them too.
+
+The install command downloads the latest release and runs its `install.sh`; you can also download `trucksimgps-linux.tar.gz` yourself, unpack it
 and run `./install.sh`. This copies one program to `~/.local/bin`, adds a menu entry and puts the game plugin into every ETS2/ATS that Steam knows.
 If it finds none, the program searches your home folder and mounted drives when it starts. The window shows the result,
 installs the plugin, and takes a folder by hand.
