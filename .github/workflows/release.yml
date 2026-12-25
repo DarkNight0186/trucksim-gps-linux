@@ -1,29 +1,48 @@
 name: Release
-# A pushed tag such as v0.5.1 builds the program from this source and publishes it.
+# Every push to main is built and tested. To publish a version, use "Run workflow" on GitHub's Actions page, or push a tag
+# such as v0.5.1.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, for example 0.5.1"
+        required: true
 permissions:
   contents: write
 jobs:
   release:
     runs-on: ubuntu-24.04
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
           cache-dependency-path: server/go.sum
+      - name: Determine the version
+        run: |
+          case "$GITHUB_EVENT_NAME $GITHUB_REF" in
+            workflow_dispatch*) V="${INPUT_VERSION#v}" ;;
+            *refs/tags/*) V="${GITHUB_REF_NAME#v}" ;;
+            *) V=0.0.0 ;;
+          esac
+          echo "$V" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' || { echo "Not a version: $V"; exit 1; }
+          echo "VERSION=$V" >> "$GITHUB_ENV"
       - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev clang mingw-w64
           pip install --break-system-packages ziglang==0.17.1
       - name: Build
-        run: VERSION="${GITHUB_REF_NAME#v}" ./package.sh "$GITHUB_REPOSITORY"
+        run: ./package.sh "$GITHUB_REPOSITORY"
       - name: Test
         run: cd server && go test .
       - name: Publish
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/release/* --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "v$VERSION" dist/release/* --target "$GITHUB_SHA" --title "Version $VERSION" --generate-notes

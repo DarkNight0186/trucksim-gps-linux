@@ -86,7 +86,8 @@ window, and `run --open` with the page.
 
 Needs Go 1.22+, a C and C++ compiler and the GTK 4 development files. `pip install ziglang` makes the plugin independent of your glibc version, and clang with
 mingw-w64 builds the Proton plugin. Both plugin files must exist to build the server.
-`./package.sh owner/repository` makes the files of a release; pushing a tag such as `v0.5.1` does that on GitHub.
+`./package.sh owner/repository` makes the files of a release. On GitHub, **Actions → Release → Run workflow** builds and
+publishes one.
 Tests: `cd server && go test .` and `tests/e2e.sh native|proton <upstream TelemetryV1.cs>`, `tests/voice.sh`, `tests/security.sh`,
 `tests/window.sh`, `tests/close.py`.
 
