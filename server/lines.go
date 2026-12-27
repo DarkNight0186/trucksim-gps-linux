@@ -248,6 +248,9 @@ func (w *lineWatch) read(f *watchedFile, g *gameInfo) {
 				continue
 			}
 			ok, err := regex.MatchString(s)
+			if err != nil { // too slow; a busy PC can cause that once, a bad pattern does it again
+				ok, err = regex.MatchString(s)
+			}
 			if err != nil {
 				slow[p] = true
 			} else if ok {
@@ -288,7 +291,12 @@ func currentLog(file *os.File, started time.Time) bool {
 		return n == len(head)
 	}
 	created, err := time.ParseInLocation("January 2 2006 @ 15:04:05", string(m[1]), time.Local)
-	return err != nil || !created.Before(started.Add(-2*time.Second))
+	if err != nil || !created.Before(started.Add(-2*time.Second)) {
+		return true
+	}
+	// The PC's clock may have been corrected since the game started. Only the running game still writes to its log.
+	info, err := file.Stat()
+	return err == nil && info.ModTime().After(started.Add(3*time.Second))
 }
 
 var logVersion = regexp.MustCompile(`init ver\.(\d+(?:\.\d+)+)`)

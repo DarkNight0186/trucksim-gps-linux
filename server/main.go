@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,16 @@ import (
 const appName = "Truck Simulator Telemetry for TruckSim GPS on Linux"
 
 var portVersion = "dev"
+
+// guard keeps a mistake in one background task from ending the whole program.
+func guard(task string, f func()) {
+	defer func() {
+		if e := recover(); e != nil {
+			logOnce("guard "+task, "error in %s: %v", task, e)
+		}
+	}()
+	f()
+}
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
@@ -54,6 +65,14 @@ Usage: trucksimgps-linux [command] [options]
 
 func main() {
 	command, args := "run", os.Args[1:]
+	if len(args) == 1 {
+		switch args[0] {
+		case "--version", "-v":
+			args = []string{"version"}
+		case "--help", "-h":
+			args = []string{"help"}
+		}
+	}
 	if len(args) > 0 && args[0][0:min(1, len(args[0]))] != "-" {
 		command, args = args[0], args[1:]
 	}
@@ -61,14 +80,24 @@ func main() {
 	case "run":
 		run(args)
 	case "setup", "remove":
-		for _, a := range args {
-			if root := gameRootOf(absolute(a)); root == "" {
-				fmt.Fprintf(os.Stderr, "No ETS2 or ATS in %s\n", a)
-			} else if err := saveGame(root); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-			}
-		}
 		games := findGames()
+		if len(args) > 0 {
+			var given []string
+			for _, a := range args {
+				root := gameRootOf(absolute(a))
+				if root == "" {
+					fmt.Fprintf(os.Stderr, "No ETS2 or ATS in %s\n", a)
+					continue
+				}
+				given = append(given, root)
+				if command == "setup" {
+					if err := saveGame(root); err != nil {
+						fmt.Fprintln(os.Stderr, err)
+					}
+				}
+			}
+			games = gamesIn(map[string][]string{"ets2": given, "ats": given})
+		}
 		if len(games) == 0 {
 			fmt.Fprintln(os.Stderr, "No ETS2 or ATS found. Start the program and search on its page, or pass the game folder:\n  trucksimgps-linux "+command+" \"/path/to/Euro Truck Simulator 2\"")
 			os.Exit(3)
@@ -95,6 +124,10 @@ func absolute(path string) string {
 	return path
 }
 
+func listen(port int) (net.Listener, error) {
+	return net.Listen("tcp4", net.JoinHostPort("", itoa(port)))
+}
+
 func run(args []string) {
 	flags := flag.NewFlagSet("run", flag.ExitOnError)
 	flags.Usage = func() { fmt.Print(usage) }
@@ -105,22 +138,38 @@ func run(args []string) {
 	page := fmt.Sprintf("http://localhost:%d/local", *port)
 	exitWithTerminal()
 
-	devices, err := loadDevices(filepath.Join(configDir(), "settings.json"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Cannot use the settings file:", err)
+	fail := func(text string) {
+		fmt.Fprintln(os.Stderr, text)
+		if *window || *open { // started from the menu, where nobody sees the terminal
+			notify("The program cannot start", text)
+		}
 		os.Exit(1)
 	}
-	// Take the port before anything else, so that a second copy only brings the first one to the front.
-	listener, err := net.Listen("tcp4", net.JoinHostPort("", itoa(*port)))
-	if err != nil {
-		if *window && showRunning(*port) {
+	// Take the port before anything else, so that a second copy only brings the first one to the front and never touches
+	// the settings of the first.
+	listener, err := listen(*port)
+	if err != nil && (*window || *open) {
+		status := askRunning(*port, "show")
+		switch {
+		case *window && status == http.StatusOK:
+			return
+		case status == http.StatusGone: // a copy that lost its window, for example at a logout: take its place
+			askRunning(*port, "quit")
+			for i := 0; i < 30 && err != nil; i++ {
+				time.Sleep(100 * time.Millisecond)
+				listener, err = listen(*port)
+			}
+		case status != 0:
+			openBrowser(page)
 			return
 		}
-		if *open || *window {
-			openBrowser(page) // most likely it is already running
-		}
-		fmt.Fprintf(os.Stderr, "Cannot listen on port %d: %v\nIs the server already running? Then open %s\n", *port, err, page)
-		os.Exit(1)
+	}
+	if err != nil {
+		fail(fmt.Sprintf("Cannot use port %d (%v). Another program may be using it. If this program already runs, open %s", *port, err, page))
+	}
+	devices, err := loadDevices(filepath.Join(configDir(), "settings.json"))
+	if err != nil {
+		fail(fmt.Sprintf("Cannot use the settings file: %v", err))
 	}
 	s := &server{devices: devices, pairing: &pairing{pcID: devices.file.PcID, port: *port}, voice: newVoiceServer(devices), asks: newApprovals(), search: &gameSearch{}, port: *port}
 	if *window {

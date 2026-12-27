@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	_ "embed"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -15,11 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
-
-	"github.com/skip2/go-qrcode"
 )
 
 // The native window is a small GTK program (window/window.c) inside this one. It gets the state as lines on stdin and
@@ -28,7 +26,11 @@ import (
 //go:embed window/window
 var windowProgram []byte
 
-const maxLogLines = 500
+const (
+	maxLogLines = 500
+	noWindow    = "No window"
+	windowGone  = "The window is gone"
+)
 
 // recentLog keeps the last messages for the window.
 var recentLog struct {
@@ -64,6 +66,7 @@ type nativeWindow struct {
 	starting bool
 	ready    bool
 	logNext  int
+	gone     atomic.Bool // closed or crashed
 }
 
 var lineEscapes = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`)
@@ -134,16 +137,14 @@ func (w *nativeWindow) state() string {
 		add("addr", ip)
 	}
 	if p := s.pairing.live(); p != nil {
-		if png, err := qrcode.Encode(p.uri, qrcode.Medium, 600); err == nil {
-			add("qr", max(0, int(time.Until(p.expires).Seconds())), base64.StdEncoding.EncodeToString(png))
-		}
+		add("qr", max(0, int(time.Until(p.expires).Seconds())), p.png)
 	}
 	kind := map[bool]string{true: " (Proton)", false: " (native)"}
 	if g := game.info(); g != nil {
 		add("game", gameFolders[g.key]+kind[g.proton], sample().active())
 	}
-	for _, g := range findGames() {
-		add("install", gameFolders[g.key]+kind[g.proton], g.installed(), filepath.Dir(filepath.Dir(g.folder)), strings.Contains(g.folder, "/com.valvesoftware.Steam/"))
+	for _, g := range knownGames.get() {
+		add("install", gameFolders[g.key]+kind[g.proton], g.ready, g.root(), g.flatpak())
 	}
 	search := s.search.state()
 	add("search", search.Running, search.Done, search.Found)
@@ -175,11 +176,8 @@ func (w *nativeWindow) command(line string) {
 		return
 	}
 	if command == "theme" {
-		if err := os.MkdirAll(configDir(), 0700); err == nil {
-			err = os.WriteFile(themeFile(), []byte(argument+"\n"), 0600)
-			if err != nil {
-				logf("cannot remember the appearance: %v", err)
-			}
+		if err := writeFile(themeFile(), []byte(argument+"\n")); err != nil {
+			logf("cannot remember the appearance: %v", err)
 		}
 		return
 	}
@@ -236,7 +234,7 @@ func (s *server) openWindow(closed func(error)) (*nativeWindow, error) {
 	cmd := exec.Command("/proc/self/fd/3")
 	cmd.Args = []string{"trucksimgps-linux-window", savedTheme()}
 	cmd.ExtraFiles = []*os.File{program}
-	var problems strings.Builder
+	var problems tail
 	cmd.Stderr = &problems
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -256,12 +254,13 @@ func (s *server) openWindow(closed func(error)) (*nativeWindow, error) {
 			w.command(lines.Text())
 		}
 		err := cmd.Wait()
+		w.gone.Store(true)
 		close(ended)
 		w.mu.Lock()
 		ready := w.ready
 		w.mu.Unlock()
 		if err != nil || !ready {
-			err = errors.New(strings.TrimSpace(fmt.Sprintf("%v %s", err, lastLine(problems.String()))))
+			err = errors.New(strings.TrimSpace(fmt.Sprintf("%v %s", err, lastLine(string(problems)))))
 		}
 		closed(err)
 	}()
@@ -275,13 +274,26 @@ func (s *server) openWindow(closed func(error)) (*nativeWindow, error) {
 			case <-tick.C:
 			case <-w.wake:
 			}
-			state := w.state()
-			w.mu.Lock()
-			io.WriteString(w.out, state)
-			w.mu.Unlock()
+			guard("window", func() {
+				state := w.state()
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				io.WriteString(w.out, state)
+			})
 		}
 	}()
 	return w, nil
+}
+
+// tail keeps the end of what is written to it: GTK can repeat a warning for days.
+type tail []byte
+
+func (t *tail) Write(b []byte) (int, error) {
+	*t = append(*t, b...)
+	if extra := len(*t) - 4096; extra > 0 {
+		*t = append(tail{}, (*t)[extra:]...)
+	}
+	return len(b), nil
 }
 
 func lastLine(text string) string {
@@ -296,18 +308,23 @@ func (w *nativeWindow) started() {
 	w.refresh()
 }
 
-// showRunning asks a copy that already runs to bring its window to the front.
-func showRunning(port int) bool {
+// askRunning sends a command to a copy that already runs. The answer is an HTTP status, or 0 when something else has the port.
+func askRunning(port int, command string) int {
 	token := os.Getenv("XDG_ACTIVATION_TOKEN")
 	if token == "" {
 		token = os.Getenv("DESKTOP_STARTUP_ID")
 	}
-	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/local/show?token=%s", port, url.QueryEscape(token)), nil)
+	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/local/%s?token=%s", port, command, url.QueryEscape(token)), nil)
 	r.Header.Set("X-Local", "1")
 	answer, err := (&http.Client{Timeout: 3 * time.Second}).Do(r)
 	if err != nil {
-		return false
+		return 0
 	}
-	answer.Body.Close()
-	return answer.StatusCode == 200
+	defer answer.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(answer.Body, 1<<20))
+	ours := map[int]string{http.StatusOK: `"addresses"`, http.StatusConflict: noWindow, http.StatusGone: windowGone}[answer.StatusCode]
+	if ours == "" || !strings.Contains(string(body), ours) {
+		return 0
+	}
+	return answer.StatusCode
 }

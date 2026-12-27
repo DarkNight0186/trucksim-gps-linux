@@ -15,6 +15,7 @@ const (
 	secretsPath   = dbus.ObjectPath("/org/freedesktop/secrets")
 	secretsIface  = "org.freedesktop.Secret."
 	keyringWait   = 90 * time.Second // time to type the keyring password
+	keyringLimit  = 2 * time.Minute
 	keyringAppKey = "trucksim-gps-linux"
 )
 
@@ -32,8 +33,27 @@ type keyring struct {
 
 func (k *keyring) service() dbus.BusObject { return k.conn.Object(secretsName, secretsPath) }
 
-// masterKey returns the key for this settings file, creating it on first use.
+// masterKey returns the key for this settings file, creating it on first use. A keyring that never answers must not keep
+// the program from starting.
 func masterKey(pcID string) ([]byte, error) {
+	type answer struct {
+		key []byte
+		err error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		key, err := readMasterKey(pcID)
+		answers <- answer{key, err}
+	}()
+	select {
+	case a := <-answers:
+		return a.key, a.err
+	case <-time.After(keyringLimit):
+		return nil, errors.New("the keyring does not answer")
+	}
+}
+
+func readMasterKey(pcID string) ([]byte, error) {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return nil, err

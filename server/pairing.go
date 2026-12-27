@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/url"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/skip2/go-qrcode"
 )
 
 const pairingTTL = 2 * time.Minute
@@ -16,6 +19,7 @@ const pairingTTL = 2 * time.Minute
 type pairingSession struct {
 	secret  []byte
 	uri     string
+	png     string // base64
 	expires time.Time
 }
 
@@ -42,6 +46,9 @@ func (p *pairing) start() *pairingSession {
 	s := &pairingSession{secret: secret, expires: time.Now().Add(pairingTTL)}
 	s.uri = fmt.Sprintf("trucksimgps://connect?v=2&pc=%s&s=%s&n=%s&p=%d&i=%s&h=%s", p.pcID, b64(secret),
 		strings.ReplaceAll(url.QueryEscape(pcName()), "+", "%20"), p.port, strings.Join(connectCandidates(), ","), b64(hash[:12]))
+	if png, err := qrcode.Encode(s.uri, qrcode.Medium, 600); err == nil {
+		s.png = base64.StdEncoding.EncodeToString(png)
+	}
 	p.mu.Lock()
 	p.current = s
 	p.mu.Unlock()
@@ -78,7 +85,8 @@ func (p *pairing) complete(deviceID, proof, nonce string) []byte {
 	return s.secret
 }
 
-// connectCandidates lists "ip/prefix" for the addresses a phone could reach, the default route's first.
+// connectCandidates lists "ip/prefix" for the addresses a phone could reach, the default route's first. VPN tunnels come
+// last: a phone in the same Wi-Fi cannot use them, but one in the same VPN can.
 func connectCandidates() []string {
 	preferred := ""
 	// Connecting a UDP socket sends nothing; it only asks the kernel which address it would use.
@@ -86,7 +94,7 @@ func connectCandidates() []string {
 		preferred = c.LocalAddr().(*net.UDPAddr).IP.String()
 		c.Close()
 	}
-	var first, rest []string
+	var first, rest, tunnels []string
 	interfaces, _ := net.Interfaces()
 	for _, i := range interfaces {
 		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 || virtualInterface(i.Name) {
@@ -100,14 +108,16 @@ func connectCandidates() []string {
 			}
 			bits, _ := n.Mask.Size()
 			entry := fmt.Sprintf("%s/%d", n.IP, bits)
-			if n.IP.String() == preferred {
+			if i.Flags&net.FlagPointToPoint != 0 {
+				tunnels = append(tunnels, entry)
+			} else if n.IP.String() == preferred {
 				first = append(first, entry)
 			} else {
 				rest = append(rest, entry)
 			}
 		}
 	}
-	return append(first, rest...)
+	return append(append(first, rest...), tunnels...)
 }
 
 func virtualInterface(name string) bool {

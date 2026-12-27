@@ -158,12 +158,14 @@ func watchGame() {
 			gameLog.reset()
 			gameFiles.reset()
 		}
-		if game.version() == nil {
-			readLogVersion(g)
-		}
-		profiles.poll(g.key)
-		gameLog.poll(g)
-		gameFiles.poll(g)
+		guard("the game's profiles", func() { profiles.poll(g.key) })
+		guard("the game log", func() {
+			if game.version() == nil {
+				readLogVersion(g)
+			}
+			gameLog.poll(g)
+		})
+		guard("a mod's log", func() { gameFiles.poll(g) })
 	}
 }
 

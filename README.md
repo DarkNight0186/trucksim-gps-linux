@@ -6,7 +6,7 @@ An unofficial Linux port of [TruckSim GPS PC Telemetry](https://github.com/Truck
 It feeds the TruckSim GPS phone app from Euro Truck Simulator 2 or American Truck Simulator, running natively or through
 Proton. It is not made or supported by the TruckSim GPS team: please do not send them bug reports about it.
 
-**Status:** version 0.4.0 works with the real TruckSim GPS app and the native Linux version of Euro Truck Simulator 2 from
+**Status:** it works with the real TruckSim GPS app and the native Linux version of Euro Truck Simulator 2 from
 Steam, including voice on the PC (reported by a user, December 2026). Proton and American Truck Simulator have not been tried
 with the real games; Proton was tested with a stand-in game under Wine 9.
 
@@ -24,7 +24,7 @@ curl -fsSL https://github.com/DarkNight0186/trucksim-gps-linux/releases/latest/d
 curl -fsSL https://github.com/DarkNight0186/trucksim-gps-linux/releases/latest/download/get.sh | sh -s -- --uninstall
 ```
 
-No root is needed. Uninstalling keeps your settings in `~/.config/trucksim-gps-linux`; delete that folder to remove them too.
+No root is needed. Uninstalling removes the program, its voice cache and the game plugins, and keeps your settings in `~/.config/trucksim-gps-linux`; delete that folder to remove them too.
 
 The install command downloads the latest release and runs its `install.sh`; you can also download `trucksimgps-linux.tar.gz` yourself, unpack it
 and run `./install.sh`. This copies one program to `~/.local/bin`, adds a menu entry and puts the game plugin into every ETS2/ATS that Steam knows.

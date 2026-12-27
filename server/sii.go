@@ -55,6 +55,11 @@ func decodeSii(path string) ([]byte, decodeReport, error) {
 }
 
 func decodeSiiBytes(data []byte) (text []byte, report decodeReport, err error) {
+	defer func() {
+		if e := recover(); e != nil { // a game update may bring layouts that nobody has seen
+			text, err = nil, fmt.Errorf("cannot decode: %v", e)
+		}
+	}()
 	if len(data) >= 4 && string(data[:4]) == "ScsC" {
 		if data, err = decryptSii(data); err != nil {
 			return nil, report, err

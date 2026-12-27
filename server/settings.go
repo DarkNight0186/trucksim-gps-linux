@@ -42,10 +42,12 @@ type settingsFile struct {
 
 // deviceStore keeps the linked devices. The file holds their keys, so only its owner can read it.
 type deviceStore struct {
+	writing  sync.Mutex // held while the file is written; taken before mu
 	mu       sync.Mutex
 	path     string
 	master   []byte // nil without a keyring
 	file     settingsFile
+	dirty    bool
 	lastSave time.Time
 	revoked  func(id string) // called after a device is removed or unlinks itself
 }
@@ -74,20 +76,59 @@ func loadDevices(path string) (*deviceStore, error) {
 	if !isHexID(s.file.PcID, 32) {
 		s.file.PcID = randomHexID()
 	}
+	for id, until := range s.file.Removed {
+		if time.Now().After(until) {
+			delete(s.file.Removed, id)
+		}
+	}
+	s.dirty = true
 	return s, s.save()
 }
 
+// writeFile replaces a file in one step: a crash or power cut leaves the old or the new content, never half of it.
+func writeFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
+}
+
+// save writes the file when something changed. Call it without holding mu, so that a slow disk does not hold up the app.
 func (s *deviceStore) save() error {
-	s.lastSave = time.Now()
-	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
-		return err
+	s.writing.Lock()
+	defer s.writing.Unlock()
+	s.mu.Lock()
+	if !s.dirty {
+		s.mu.Unlock()
+		return nil
 	}
+	s.dirty, s.lastSave = false, time.Now()
 	data, _ := json.MarshalIndent(s.file, "", "  ")
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	s.mu.Unlock()
+	if err := writeFile(s.path, data); err != nil {
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return nil
 }
 
 func (s *deviceStore) saveLogged() {
@@ -139,29 +180,27 @@ func (s *deviceStore) setKey(d *linkedDevice, key []byte) {
 
 // protect encrypts the keys that are stored so far, and all later ones, with the master key.
 func (s *deviceStore) protect(master []byte) {
+	defer s.saveLogged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.master = master
-	changed := false
 	for i := range s.file.Devices {
 		d := &s.file.Devices[i]
 		if key, err := unb64(d.DeviceKey); d.DeviceKey != "" && err == nil {
 			s.setKey(d, key)
-			changed = true
+			s.dirty = true
 		}
-	}
-	if changed {
-		s.saveLogged()
 	}
 }
 
 // approve lets a device read game data before it has a key.
 func (s *deviceStore) approve(id, name string) {
+	defer s.saveLogged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.file.Removed, id)
 	s.upsert(id, name, methodManual).Approved = true
-	s.saveLogged()
+	s.dirty = true
 }
 
 func (s *deviceStore) hasKeyring() bool {
@@ -179,13 +218,14 @@ func (s *deviceStore) allowed(id string) bool {
 
 func (s *deviceStore) link(id, name string) []byte {
 	key := randomBytes(32)
+	defer s.saveLogged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.file.Removed, id)
 	d := s.upsert(id, name, methodDirect)
 	d.Approved = true
 	s.setKey(d, key)
-	s.saveLogged()
+	s.dirty = true
 	return key
 }
 
@@ -196,8 +236,10 @@ func (s *deviceStore) touch(id, name, method string) {
 	d := s.find(id)
 	changed := d == nil || d.LastMethod != method || name != "" && d.Name != name
 	s.upsert(id, name, method)
+	s.dirty = true
 	if changed || time.Since(s.lastSave) > saveInterval {
-		s.saveLogged()
+		s.lastSave = time.Now()
+		go s.saveLogged()
 	}
 }
 
@@ -255,11 +297,12 @@ func (s *deviceStore) drop(id string) bool {
 // remove is the user's own removal: the device is refused until it pairs again.
 func (s *deviceStore) remove(id string) {
 	defer s.notifyRevoked(id)
+	defer s.saveLogged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.drop(id) {
 		s.file.Removed[id] = time.Now().UTC().Add(removedFor)
-		s.saveLogged()
+		s.dirty = true
 	}
 }
 
@@ -275,7 +318,7 @@ func (s *deviceStore) isRemoved(id string) bool {
 	until, ok := s.file.Removed[id]
 	if ok && time.Now().After(until) {
 		delete(s.file.Removed, id)
-		s.saveLogged()
+		s.dirty = true
 		return false
 	}
 	return ok
@@ -286,7 +329,7 @@ func (s *deviceStore) clearRemoved(id string) {
 	defer s.mu.Unlock()
 	if _, ok := s.file.Removed[id]; ok {
 		delete(s.file.Removed, id)
-		s.saveLogged()
+		s.dirty = true
 	}
 }
 
@@ -296,10 +339,11 @@ func (s *deviceStore) unlink(id, proof, nonce string) bool {
 		return false
 	}
 	defer s.notifyRevoked(id)
+	defer s.saveLogged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.drop(id)
-	s.saveLogged()
+	s.dirty = true
 	return true
 }
 

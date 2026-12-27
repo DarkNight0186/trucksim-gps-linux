@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore: ["**.md"] # text only: nothing to build
   workflow_dispatch:
     inputs:
       version:
@@ -15,6 +16,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15 # a download that hangs must not block for hours
     env:
       INPUT_VERSION: ${{ inputs.version }}
     steps:
@@ -40,7 +42,7 @@ jobs:
       - name: Build
         run: ./package.sh "$GITHUB_REPOSITORY"
       - name: Test
-        run: cd server && go test .
+        run: cd server && go vet . && go test -race .
       - name: Publish
         if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         env:

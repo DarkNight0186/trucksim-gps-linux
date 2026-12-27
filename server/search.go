@@ -34,10 +34,8 @@ func saveGame(root string) error {
 	if slices.Contains(games, root) || strings.Contains(root, "\n") {
 		return nil
 	}
-	if err := os.MkdirAll(configDir(), 0700); err != nil {
-		return err
-	}
-	return os.WriteFile(gamesFile(), []byte(strings.Join(append(games, root), "\n")+"\n"), 0600)
+	defer knownGames.forget()
+	return writeFile(gamesFile(), []byte(strings.Join(append(games, root), "\n")+"\n"))
 }
 
 var gameExecutables = []string{"bin/linux_x64/eurotrucks2", "bin/win_x64/eurotrucks2.exe", "bin/linux_x64/amtrucks", "bin/win_x64/amtrucks.exe"}
@@ -72,6 +70,8 @@ func gameRootOf(path string) string {
 	}
 }
 
+const searchLimit = 3 * time.Minute
+
 // gameSearch looks through the home folder and mounted drives in the background.
 type gameSearch struct {
 	mu      sync.Mutex
@@ -100,18 +100,27 @@ func (s *gameSearch) start() {
 	}
 	s.running, s.done, s.found = true, false, 0
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), searchLimit)
 		defer cancel()
 		logf("searching this PC for ETS2 and ATS")
-		searchGames(ctx, searchPlaces(), func(root string) {
-			logf("found %s", root)
-			if err := saveGame(root); err != nil {
-				logf("cannot remember the game: %v", err)
-			}
-			s.mu.Lock()
-			s.found++
-			s.mu.Unlock()
-		})
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			searchGames(ctx, searchPlaces(), func(root string) {
+				logf("found %s", root)
+				if err := saveGame(root); err != nil {
+					logf("cannot remember the game: %v", err)
+				}
+				s.mu.Lock()
+				s.found++
+				s.mu.Unlock()
+			})
+		}()
+		select {
+		case <-finished:
+		case <-time.After(searchLimit + 10*time.Second): // a network drive that does not answer can hold it up forever
+			logf("a drive does not answer; giving up on it")
+		}
 		s.mu.Lock()
 		s.running, s.done = false, true
 		logf("search finished: %d found", s.found)
@@ -151,7 +160,8 @@ func systemMount(dir string) bool {
 }
 
 var skippedFolders = map[string]bool{".cache": true, ".git": true, "node_modules": true, "compatdata": true, "shadercache": true, "workshop": true,
-	"proc": true, "sys": true, "dev": true, "$RECYCLE.BIN": true, "System Volume Information": true, "Windows": true, "containers": true, "lost+found": true}
+	"proc": true, "sys": true, "dev": true, "$RECYCLE.BIN": true, "System Volume Information": true, "Windows": true, "containers": true, "lost+found": true,
+	"Trash": true, ".snapshots": true, "timeshift": true}
 
 func searchGames(ctx context.Context, places []string, found func(root string)) {
 	visited, reported := map[string]bool{}, map[string]bool{}
@@ -166,7 +176,7 @@ func searchGames(ctx context.Context, places []string, found func(root string)) 
 			if !d.IsDir() {
 				return nil
 			}
-			if err != nil || skippedFolders[d.Name()] && path != place || visited[path] || strings.Count(strings.TrimPrefix(path, place), "/") > 14 {
+			if err != nil || (skippedFolders[d.Name()] || strings.HasPrefix(d.Name(), ".Trash-")) && path != place || visited[path] || strings.Count(strings.TrimPrefix(path, place), "/") > 14 {
 				return fs.SkipDir
 			}
 			visited[path] = true

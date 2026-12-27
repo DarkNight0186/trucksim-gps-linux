@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -11,6 +12,8 @@ import (
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
 )
+
+const soundWait = 5 * time.Second
 
 // voiceAudio plays one prompt and one effect sound at a time. A new one replaces the old one of its kind.
 type voiceAudio struct {
@@ -101,9 +104,54 @@ func (a *voiceAudio) stopPrompt(id *string, fadeMs int) {
 
 // playPulse speaks to PipeWire or PulseAudio over the socket that both offer.
 func (s *sound) playPulse() error {
+	type connection struct {
+		c      *pulse.Client
+		stream *pulse.PlaybackStream
+		err    error
+	}
+	// A sound server that hangs must not hold up every later prompt too.
+	connected, late := make(chan connection), make(chan struct{})
+	go func() {
+		c, stream, err := s.connect()
+		select {
+		case connected <- connection{c, stream, err}:
+		case <-late:
+			if err == nil {
+				c.Close()
+			}
+		}
+	}()
+	var n connection
+	select {
+	case n = <-connected:
+	case <-time.After(soundWait):
+		close(late)
+		return errors.New("the sound server does not answer")
+	}
+	if n.err != nil {
+		return n.err
+	}
+	go func() {
+		defer n.c.Close()
+		go n.stream.Start() // blocks until the speaker is awake
+		select {
+		case <-s.ended:
+			// The last samples are still in the buffers.
+			select {
+			case <-time.After(400 * time.Millisecond):
+			case <-s.stop:
+			}
+		case <-s.stop:
+		case <-time.After(s.length() + 10*time.Second):
+		}
+	}()
+	return nil
+}
+
+func (s *sound) connect() (*pulse.Client, *pulse.PlaybackStream, error) {
 	c, err := pulse.NewClient(pulse.ClientApplicationName(appName))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	reader := pulse.Int16Reader(func(out []int16) (int, error) {
 		if n := s.read(out); n > 0 {
@@ -117,23 +165,9 @@ func (s *sound) playPulse() error {
 		}))
 	if err != nil {
 		c.Close()
-		return err
+		return nil, nil, err
 	}
-	go func() {
-		defer c.Close()
-		go stream.Start() // blocks until the speaker is awake
-		select {
-		case <-s.ended:
-			// The last samples are still in the buffers.
-			select {
-			case <-time.After(400 * time.Millisecond):
-			case <-s.stop:
-			}
-		case <-s.stop:
-		case <-time.After(s.length() + 10*time.Second):
-		}
-	}()
-	return nil
+	return c, stream, nil
 }
 
 func (s *sound) length() time.Duration {

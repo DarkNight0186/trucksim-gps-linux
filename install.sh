@@ -8,6 +8,9 @@ if pkill -u "$(id -u)" -f "^$BIN/trucksimgps-linux( run|\$)" 2>/dev/null; then e
 if [ "$1" = "--uninstall" ]; then
   if [ -x "$BIN/trucksimgps-linux" ]; then "$BIN/trucksimgps-linux" remove || true; fi
   rm -f "$BIN/trucksimgps-linux" "$APPS/trucksimgps-linux.desktop" "$ICONS/scalable/apps/trucksimgps-linux.svg" "$ICONS/256x256/apps/trucksimgps-linux.png"
+  # Voice clips and the data that game and server share; the app sends the clips again when needed.
+  rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/trucksim-gps-linux"
+  rm -f /dev/shm/TSGPSTelemetry /dev/shm/TSGPSBusJob /dev/shm/TSGPSEvents /dev/shm/TSGPSTruckersMP 2>/dev/null || true
   echo "Removed. Your settings stay in ${XDG_CONFIG_HOME:-$HOME/.config}/trucksim-gps-linux"
   exit 0
 fi

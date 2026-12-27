@@ -2,14 +2,10 @@ package main
 
 import (
 	_ "embed"
-	"encoding/base64"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/skip2/go-qrcode"
 )
 
 //go:embed status.html
@@ -51,7 +47,10 @@ func (s *server) local(r *http.Request, path string) reply {
 	query := r.URL.Query()
 	if command == "show" {
 		if s.window == nil {
-			return textReply(409, "No window")
+			return textReply(409, noWindow)
+		}
+		if s.window.gone.Load() {
+			return textReply(410, windowGone)
 		}
 		s.window.send("show", query.Get("token"))
 		return s.localReply("")
@@ -143,16 +142,12 @@ func (s *server) localState() map[string]any {
 	}
 	state["devices"], state["pending"], state["keyring"] = devices, s.asks.list(), s.devices.hasKeyring()
 	installs := []map[string]any{}
-	for _, g := range findGames() {
-		installs = append(installs, map[string]any{"key": g.key, "proton": g.proton, "installed": g.installed(), "folder": filepath.Dir(filepath.Dir(g.folder)),
-			"flatpak": strings.Contains(g.folder, "/com.valvesoftware.Steam/")})
+	for _, g := range knownGames.get() {
+		installs = append(installs, map[string]any{"key": g.key, "proton": g.proton, "installed": g.ready, "folder": g.root(), "flatpak": g.flatpak()})
 	}
 	state["installs"], state["search"] = installs, s.search.state()
 	if p := s.pairing.live(); p != nil {
-		if png, err := qrcode.Encode(p.uri, qrcode.Medium, 600); err == nil {
-			state["qr"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
-			state["qrSeconds"] = int(time.Until(p.expires).Seconds())
-		}
+		state["qr"], state["qrSeconds"] = "data:image/png;base64,"+p.png, max(0, int(time.Until(p.expires).Seconds()))
 	}
 	return state
 }

@@ -31,6 +31,7 @@ type gameInfo struct {
 type gameWatch struct {
 	mu      sync.Mutex
 	scanned time.Time
+	cleared bool // the marks of the last game are gone
 	current *gameInfo
 	ver     *string
 }
@@ -40,7 +41,11 @@ var game = &gameWatch{}
 func (g *gameWatch) info() *gameInfo {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if time.Since(g.scanned) > time.Second {
+	interval := time.Second
+	if g.current == nil {
+		interval = 2 * time.Second // looking at every process takes longer than checking on one
+	}
+	if time.Since(g.scanned) > interval {
 		g.scan()
 		g.scanned = time.Now()
 	}
@@ -73,10 +78,28 @@ func processName(pid int) string {
 	return strings.TrimSpace(string(b))
 }
 
+// runningGame returns the process name of a game, or "". A crashed game can stay listed as a zombie.
+func runningGame(pid int) string {
+	name := processName(pid)
+	if gameProcess[name] == "" {
+		return ""
+	}
+	if f := processStat(pid); len(f) == 0 || f[0] == "Z" || f[0] == "X" {
+		return ""
+	}
+	return name
+}
+
+// processStat returns the fields after the process name, starting with the state.
+func processStat(pid int) []string {
+	stat, _ := os.ReadFile(procPath(pid, "stat"))
+	return strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+}
+
 func procPath(pid int, file string) string { return "/proc/" + strconv.Itoa(pid) + "/" + file }
 
 func (g *gameWatch) scan() {
-	if g.current != nil && gameProcess[processName(g.current.pid)] == g.current.key {
+	if g.current != nil && gameProcess[runningGame(g.current.pid)] == g.current.key {
 		return
 	}
 	previous := g.current
@@ -87,13 +110,22 @@ func (g *gameWatch) scan() {
 		if err != nil {
 			continue
 		}
-		name := processName(pid)
+		name := runningGame(pid)
 		if key, ok := gameProcess[name]; ok {
+			g.cleared = false
 			g.current = describeGame(pid, key, strings.HasSuffix(name, ".exe"))
 			logf("%s detected (%s); documents: %s", strings.ToUpper(key), map[bool]string{true: "Proton", false: "native"}[g.current.proton],
 				filepath.Join(g.current.home, gameFolders[key]))
 			return
 		}
+	}
+	if !g.cleared {
+		// A game that crashed leaves "active" behind. Without this, the next start would show old data as live until the
+		// plugin loads, or for good if the plugin is missing.
+		if m := telemetryBlock.view(); m != nil {
+			storeU32(m, o_sdkActive, 0)
+		}
+		g.cleared = true
 	}
 	if previous != nil {
 		logf("%s closed", strings.ToUpper(previous.key))
@@ -168,11 +200,7 @@ func prefixDocuments(prefix, key string) string {
 }
 
 func processStart(pid int) time.Time {
-	stat, err := os.ReadFile(procPath(pid, "stat"))
-	if err != nil {
-		return time.Time{}
-	}
-	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	fields := processStat(pid)
 	if len(fields) < 20 {
 		return time.Time{}
 	}

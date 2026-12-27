@@ -295,7 +295,7 @@ func (w *saveWatch) readFor(q *appRequest) (*saveReadV1, *saveFailedV1) {
 
 func (w *saveWatch) loop() {
 	for ; ; time.Sleep(500 * time.Millisecond) {
-		w.tick()
+		guard("the save games", w.tick)
 	}
 }
 

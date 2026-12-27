@@ -66,7 +66,12 @@ func openClip(key, blob []byte) (*voiceClip, error) {
 	return c, nil
 }
 
-func (c *voiceClip) decode() ([]float32, error) {
+func (c *voiceClip) decode() (samples []float32, err error) {
+	defer func() {
+		if e := recover(); e != nil { // the MP3 library does not check everything
+			samples, err = nil, fmt.Errorf("damaged MP3: %v", e)
+		}
+	}()
 	out := make([]float32, c.valid)
 	pcm, stride := c.payload, 2
 	if c.codec == codecMP3 {
@@ -164,6 +169,8 @@ func (c *voiceCache) hello(device string, key []byte) ([]string, error) {
 	for _, e := range entries {
 		if id, ok := strings.CutSuffix(e.Name(), ".clip"); ok && isHexID(id, 32) {
 			ids = append(ids, id)
+		} else if strings.HasSuffix(e.Name(), ".tmp") { // from an upload that was cut off
+			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
 	return ids, nil
@@ -186,12 +193,13 @@ func (c *voiceCache) store(device, id string, blob []byte) error {
 	if err := os.Rename(path+".tmp", path); err != nil {
 		return err
 	}
-	c.trim(device, id)
 	return nil
 }
 
 // trim drops the clips that were not used for longest.
-func (c *voiceCache) trim(device, keep string) {
+func (c *voiceCache) trim(device string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	entries, _ := os.ReadDir(c.dir(device))
 	var files []os.FileInfo
 	total := int64(0)
@@ -206,7 +214,7 @@ func (c *voiceCache) trim(device, keep string) {
 		if total <= c.limit {
 			return
 		}
-		if f.Name() != keep+".clip" && os.Remove(filepath.Join(c.dir(device), f.Name())) == nil {
+		if os.Remove(filepath.Join(c.dir(device), f.Name())) == nil {
 			total -= f.Size()
 		}
 	}
@@ -334,6 +342,7 @@ func (v *voiceServer) handle(action, device string, body []byte) (reply, bool) {
 				stored = append(stored, c.ID)
 			}
 		}
+		v.cache.trim(device)
 		return jsonReply(200, map[string][]string{"stored": stored, "rejected": rejected}), true
 	case "stop":
 		var q struct {

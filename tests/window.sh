@@ -40,6 +40,9 @@ ok "dark desktop again" "[ $(light) -lt 35 ]"; kill -USR1 $D; sleep 1; ok "deskt
 choose 2; click 941 20; $B run --window > $HOME/log2 2>&1 </dev/null & P=$!; sleep 3; U=$(pgrep -f "^trucksimgps-linux-window")
 W=$(xdotool search --name "Truck Simulator Telemetry" | tail -1); xdotool windowsize $W 900 860 windowmove $W 50 10; sleep 1
 ok "choice is remembered" "[ $(light) -lt 35 ]"; kill $P $D; sleep 1; ok "the window goes with the program" "[ -n \"$U\" ] && ! pgrep -f ^trucksimgps-linux-window >/dev/null"
+$B run --window > $HOME/log4 2>&1 </dev/null & P=$!; sleep 3; pkill -SEGV -f "^trucksimgps-linux-window"; sleep 1; ok "the server survives a window crash" "state | grep -q port"
+$B run --window > $HOME/log5 2>&1 </dev/null & Q=$!; sleep 4; ok "starting again brings a new window" "! kill -0 $P 2>/dev/null && kill -0 $Q && [ $(pgrep -fc "^trucksimgps-linux-window") = 1 ]"; kill $Q; sleep 1
+python3 -m http.server 31377 >/dev/null 2>&1 & O=$!; sleep 1; $B run --window > $HOME/log6 2>&1 </dev/null; ok "a port in use by another program is reported" "[ $? = 1 ] && grep -q \"Another program\" $HOME/log6"; kill $O; sleep .5; rm -f $HOME/browser
 DISPLAY= $B run --window > $HOME/log3 2>&1 </dev/null & P=$!; sleep 2; ok "without a screen the browser page opens instead" "state | grep -q port && grep -q /local $HOME/browser"; grep native $HOME/log3; post quit >/dev/null; sleep 1; ok "stop button of the page" "! kill -0 $P 2>/dev/null"
 cat $HOME/log; exit $bad'
 R=$?; rm -rf $T; [ $R = 0 ] && echo "ALL PASSED" || echo FAILED; exit $R

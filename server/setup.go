@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 )
 
 const pluginName = "trucksim-gps-telemetry"
@@ -50,16 +53,59 @@ func (g gameInstall) label() string {
 	return gameFolders[g.key] + " (native Linux)"
 }
 
-func findGames(extra ...string) []gameInstall {
+// knownGames keeps what the window and the control page show every second, so that they do not read Steam's files and the
+// plugins each time.
+var knownGames gameList
+
+type gameList struct {
+	mu   sync.Mutex
+	at   time.Time
+	list []knownGame
+}
+
+type knownGame struct {
+	gameInstall
+	ready bool // the plugin is there and up to date
+}
+
+func (l *gameList) get() []knownGame {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.at.IsZero() || time.Since(l.at) > 5*time.Second {
+		l.list = nil
+		for _, g := range findGames() {
+			l.list = append(l.list, knownGame{g, g.installed()})
+		}
+		l.at = time.Now()
+	}
+	return l.list
+}
+
+func (l *gameList) forget() {
+	l.mu.Lock()
+	l.at = time.Time{}
+	l.mu.Unlock()
+}
+
+func (g gameInstall) root() string { return filepath.Dir(filepath.Dir(g.folder)) }
+
+func (g gameInstall) flatpak() bool { return strings.Contains(g.folder, "/com.valvesoftware.Steam/") }
+
+func findGames() []gameInstall {
 	roots := map[string][]string{}
 	for _, l := range steamLibraries() {
 		for key, name := range gameFolders {
 			roots[key] = append(roots[key], filepath.Join(l, "steamapps/common", name))
 		}
 	}
-	for _, e := range append(savedGames(), extra...) {
+	for _, e := range savedGames() {
 		roots["ets2"], roots["ats"] = append(roots["ets2"], e), append(roots["ats"], e)
 	}
+	return gamesIn(roots)
+}
+
+// gamesIn looks for the games in the folders given for each.
+func gamesIn(roots map[string][]string) []gameInstall {
 	var out []gameInstall
 	seen := map[string]bool{}
 	for _, key := range []string{"ets2", "ats"} {
@@ -82,7 +128,13 @@ func findGames(extra ...string) []gameInstall {
 }
 
 func installPlugins(games []gameInstall) (failures []string) {
+	defer knownGames.forget()
 	for _, g := range games {
+		if len(g.plugin()) == 0 {
+			logf("%s: this build has no Proton plugin", g.label())
+			failures = append(failures, g.label()+": this build has no Proton plugin.")
+			continue
+		}
 		if g.installed() {
 			logf("%s: plugin is up to date", g.label())
 			continue
@@ -96,6 +148,7 @@ func installPlugins(games []gameInstall) (failures []string) {
 			}
 		}
 		if err != nil {
+			os.Remove(path + ".new")
 			logf("%s: cannot install the plugin: %v", g.label(), err)
 			failures = append(failures, fmt.Sprintf("%s: %v", g.label(), err))
 			continue
@@ -106,6 +159,7 @@ func installPlugins(games []gameInstall) (failures []string) {
 }
 
 func removePlugins(games []gameInstall) {
+	defer knownGames.forget()
 	for _, g := range games {
 		if err := os.Remove(g.pluginPath()); err == nil {
 			logf("%s: removed %s", g.label(), g.pluginPath())
